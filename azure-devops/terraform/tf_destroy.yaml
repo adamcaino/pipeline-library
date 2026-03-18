@@ -1,0 +1,58 @@
+parameters:
+- name: varFilePath
+  type: string
+  displayName: 'Path to the tfvars file (relative to working directory)'
+  default: ""
+- name: additionalVars
+  type: string
+  default: ""
+  displayName: 'Additional -var arguments (optional)'
+
+steps:
+  - task: AzureCLI@2
+    displayName: 'Terraform destroy'
+    inputs:
+      azureSubscription: $(serviceConnectionName)
+      scriptType: pscore
+      scriptLocation: inlineScript
+      inlineScript: |
+        # Get the current subscription ID from the service connection
+        $subscription_id = (az account show --query id -o tsv)
+
+        # Build the terraform command arguments as an array
+        $tfArgs = @(
+          "-chdir=$(workingDirectory)"
+          "destroy"
+          "--auto-approve"
+          "-input=false"
+        )
+        
+        # Add var-file if provided
+        if ("${{ parameters.varFilePath }}" -ne "") {
+          $tfArgs += "-var-file=${{ parameters.varFilePath }}"
+        }
+        
+        # Add subscription_id var
+        $tfArgs += "-var=subscription_id=$subscription_id"
+        
+        # Add additional vars if provided
+        $additionalVars = '${{ parameters.additionalVars }}'.Trim()
+        if ($additionalVars -ne "") {
+          # Parse and add each var separately, removing the outer quotes if present
+          $additionalVars -split '\s+(?=-var)' | Where-Object { $_ -ne "" } | ForEach-Object {
+            $varArg = $_.Trim()
+            # Remove -var=" and trailing " if present, then add back properly
+            if ($varArg -match '^-var="(.+)"$') {
+              $tfArgs += "-var=$($matches[1])"
+            } else {
+              $tfArgs += $varArg
+            }
+          }
+        }
+        
+        # Add the plan file
+        $tfArgs += "$(tfStateFileName).tfplan"
+
+        # Run Terraform destroy with splatting
+        Write-Host "Running: terraform $($tfArgs -join ' ')"
+        & terraform @tfArgs
